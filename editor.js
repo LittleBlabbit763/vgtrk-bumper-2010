@@ -391,7 +391,8 @@ function stop() {
   running = false;
   cancelAnimationFrame(activeAnimation);
   if (!audio.paused) audio.pause();
-  element('play').textContent = 'Воспроизвести';
+  element('play').setAttribute('aria-label', 'Воспроизвести');
+  element('play').setAttribute('aria-pressed', 'false');
 }
 
 function seek(value) {
@@ -412,15 +413,25 @@ function tick(now) {
   activeAnimation = requestAnimationFrame(tick);
 }
 
-element('play').addEventListener('click', () => {
-  if (running) return stop();
+function play() {
   if (frame === frameCount - 1) seek(0);
   running = true;
   start = performance.now() - frame*1000/fps;
-  element('play').textContent = 'Пауза';
+  element('play').setAttribute('aria-label', 'Пауза');
+  element('play').setAttribute('aria-pressed', 'true');
   audio.currentTime = frame/fps;
   audio.play().catch(() => {});
   activeAnimation = requestAnimationFrame(tick);
+}
+
+element('play').addEventListener('click', () => {
+  if (running) stop();
+  else play();
+});
+element('replay').addEventListener('click', () => {
+  stop();
+  seek(0);
+  play();
 });
 element('position').addEventListener('input', (event) => {
   stop();
@@ -466,6 +477,54 @@ element('reset').addEventListener('click', () => {
   setSettings(defaults);
   status('Исходные настройки восстановлены.');
 });
+
+const exportButton = element('exportMp4');
+const download = element('downloadMp4');
+let activeExport;
+let downloadUrl;
+exportButton.addEventListener('click', async () => {
+  if (activeExport) return;
+  const settings = {...current};
+  const controller = new AbortController();
+  const progress = element('progress');
+  const progressRow = element('exportProgress');
+  const exportStatus = element('exportStatus');
+  activeExport = controller;
+  exportButton.disabled = true;
+  progress.value = 0;
+  progressRow.hidden = false;
+  exportStatus.hidden = false;
+  exportStatus.textContent = 'Подготовка экспорта…';
+
+  try {
+    if (location.protocol === 'file:') throw new Error('Откройте конструктор на GitHub Pages, чтобы скачать MP4.');
+    const {exportMp4} = await import('./export-mp4.js');
+    const blob = await exportMp4(settings, {
+      signal: controller.signal,
+      onProgress: value => {
+        if (value === 1) exportStatus.textContent = 'Рендер заставки…';
+        if (value === frameCount) exportStatus.textContent = 'Сборка MP4…';
+        progress.value = value;
+      },
+    });
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(blob);
+    download.href = downloadUrl;
+    download.download = 'Заставка РТР.mp4';
+    download.hidden = false;
+    download.click();
+    exportStatus.textContent = 'MP4 готов.';
+  } catch (error) {
+    exportStatus.textContent = controller.signal.aborted ? 'Экспорт отменён.' : error.message;
+  } finally {
+    activeExport = undefined;
+    exportButton.disabled = false;
+    progressRow.hidden = true;
+  }
+});
+element('cancelExport').addEventListener('click', () => activeExport?.abort());
+window.addEventListener('pagehide', () => activeExport?.abort());
+
 window.rtrTemplate = {
   ready: fontLoading.then(() => {
     if (!document.fonts.check('700 29px Russia')) throw new Error('Шрифт Russia не загрузился.');
@@ -475,4 +534,4 @@ window.rtrTemplate = {
   renderFrame,
 };
 setSettings(defaults);
-renderFrame(0);
+renderFrame(exporting ? 0 : frameCount-1);

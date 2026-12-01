@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141416">
 <title>Заставка РТР — редактор</title>
 <link rel="stylesheet" href="style.css">
 <script src="logos.js" defer></script>
@@ -15,12 +16,12 @@
 </head>
 <body>
 <main>
-  <header>
-    <h1>Заставка РТР</h1>
-    <p>5 секунд · 1920 × 1080 · 25 кадр/с</p>
-  </header>
+  <header class="brand-bar"><span class="brand-name">ВГТРК</span><span class="local-processing">Обработка на устройстве</span></header>
+  <div class="intro"><h1>Заставка РТР</h1></div>
   <div class="workspace">
     <section class="viewer" aria-label="Предпросмотр">
+      <div class="viewer-top"><span>Предпросмотр</span><span>1920 × 1080 / 16:9</span></div>
+      <div class="preview-area">
       <div class="viewport" id="viewport">
         <div class="stage" id="stage" role="img" aria-label="Кадр заставки">
           <canvas class="background" id="background" width="240" height="135"></canvas>
@@ -92,16 +93,18 @@
           <canvas class="logo-bloom" id="logoBloom" width="960" height="37" aria-hidden="true"></canvas>
         </div>
       </div>
-      <div class="transport">
-        <button id="play" type="button">Воспроизвести</button>
-        <input id="position" type="range" min="0" max="124" value="0" aria-label="Кадр">
-        <output id="time" for="position">0,00 с</output>
       </div>
-      <div class="media-options">
-        <label><input type="checkbox" id="sound" checked> Звук</label>
+      <div class="transport">
+        <button id="play" class="play-button" type="button" aria-label="Воспроизвести" aria-pressed="false"></button>
+        <button id="replay" class="replay-button" type="button" aria-label="С начала" title="С начала">↻</button>
+        <output id="time" for="position">0,00 с</output>
+        <input id="position" type="range" min="0" max="124" value="124" aria-label="Кадр">
+        <label class="sound-toggle" title="Звук в предпросмотре"><input type="checkbox" id="sound" checked aria-label="Звук в предпросмотре"> Звук</label>
       </div>
     </section>
     <form id="controls">
+      <section class="panel-section">
+      <div class="panel-heading"><h2>Содержание</h2><button type="button" id="reset" class="reset-button">Сбросить</button></div>
       <label class="field">Текст синей плашки <input id="title" type="text" maxlength="100" value="РОССИЯ" autocomplete="off" spellcheck="false"></label>
       <label class="field">Векторная эмблема <select id="logo">
         <option value="1">1</option>
@@ -113,6 +116,9 @@
         <option value="custom" disabled>Свой SVG</option>
       </select></label>
       <label class="field upload">Загрузить свой SVG <input id="upload" type="file" accept=".svg,image/svg+xml"></label>
+      </section>
+      <section class="panel-section">
+      <h2>Цвета</h2>
       <div class="palettes">
         <label>Плашка <input id="blue" type="color" value="#0054d8"></label>
         <label>Куб <input id="red" type="color" value="#ce0820"></label>
@@ -125,9 +131,25 @@
         <button type="button" id="save">Скачать настройки</button>
         <label class="button" for="open">Открыть настройки</label>
         <input id="open" type="file" accept=".json,application/json" class="file-overlay" aria-label="Открыть настройки">
-        <button type="button" id="reset">Сбросить</button>
       </div>
       <p id="status" role="status"></p>
+      </section>
+      <section class="panel-section export-panel">
+        <h2>Экспорт видео</h2>
+        <dl class="export-spec">
+          <div><dt>Формат</dt><dd>MP4</dd></div>
+          <div><dt>Разрешение</dt><dd>1920 × 1080</dd></div>
+          <div><dt>Длительность</dt><dd>5 с</dd></div>
+          <div><dt>Частота кадров</dt><dd>25 кадр/с</dd></div>
+        </dl>
+        <button type="button" id="exportMp4" class="export-button"><span>Скачать MP4</span><span aria-hidden="true">↓</span></button>
+        <div class="export-progress" id="exportProgress" hidden>
+          <progress id="progress" max="125" value="0" aria-label="Готовность MP4"></progress>
+          <button id="cancelExport" type="button">Отменить</button>
+        </div>
+        <p id="exportStatus" role="status" hidden></p>
+        <a id="downloadMp4" class="download-link" hidden>Скачать ещё раз</a>
+      </section>
     </form>
   </div>
 </main>
