@@ -21,6 +21,10 @@ main { max-width: 1440px; margin: auto; padding: 0 clamp(14px, 3vw, 36px) 24px; 
   border-bottom: 1px solid var(--line);
 }
 .brand-name { font-size: 19px; font-weight: bold; letter-spacing: .14em; }
+.header-right { display: flex; align-items: center; gap: clamp(10px, 2vw, 24px); }
+.language-switch { display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 4px; }
+.language-switch button { border: 0; border-radius: 2px; background: transparent; color: var(--muted); padding: 5px 7px; font-size: 10px; }
+.language-switch button[aria-pressed=true] { color: #efefed; background: #38343e; }
 .local-processing { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 8px; }
 .local-processing::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #bdcba8; }
 .intro { padding: 20px 0 16px; }
@@ -83,11 +87,7 @@ input[type=text], select, button, .button {
   padding: 7px 9px;
 }
 input[type=text], select { width: 100%; font-size: 14px; }
-input[type=file] { max-width: 100%; font-size: 12px; }
-input[type=file]::file-selector-button {
-  font: inherit; color: #efefed; background: #252527; border: 1px solid #3b3b42;
-  border-radius: 4px; margin-right: 8px; padding: 4px 7px; cursor: pointer;
-}
+.file-control { position: relative; display: flex; font-size: 11px; }
 button, .button { cursor: pointer; }
 button:hover:not(:disabled), .button:hover { background: #323237; }
 button:disabled { cursor: wait; opacity: .58; }
@@ -102,6 +102,7 @@ input, progress { accent-color: var(--accent); }
 .palettes input { width: 30px; height: 23px; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; position: relative; font-size: 11px; }
 .file-overlay { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.file-overlay:focus-visible + .button { outline: 2px solid var(--accent); outline-offset: 2px; }
 #status, #exportStatus { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
 #status:empty { display: none; }
 .export-spec { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 12px; margin: 12px 0; }

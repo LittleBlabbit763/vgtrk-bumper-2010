@@ -277,24 +277,23 @@ function renderFrame(index) {
     stage.style.setProperty('--word-offset', `${typeOffset}px`);
   }
   drawLogoLights(frame);
-  const t = frame / fps;
   element('position').value = frame;
-  element('time').value = `${t.toFixed(2).replace('.', ',')} с`;
+  element('time').value = uiSeconds(frame / fps);
 }
 
 function checkSvg(source) {
   if (typeof source !== 'string' || !source.trim() || source.length > 400000) {
-    throw new Error('Выберите SVG размером до 400 КБ.');
+    throw new InterfaceError('uploadLimit');
   }
   const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
   const root = doc.documentElement;
-  if (root.localName !== 'svg' || doc.querySelector('parsererror')) throw new Error('Файл должен содержать корректный SVG.');
+  if (root.localName !== 'svg' || doc.querySelector('parsererror')) throw new InterfaceError('invalidSvg');
   if (!root.hasAttribute('xmlns')) root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   const viewBox = root.getAttribute('viewBox')?.trim().split(/[ ,]+/).map(Number);
   if (!viewBox || viewBox.length !== 4 || viewBox.some((part) => !Number.isFinite(part)) || viewBox[2] <= 0 || viewBox[3] <= 0) {
     const width = Number(root.getAttribute('width')?.replace(/px$/, ''));
     const height = Number(root.getAttribute('height')?.replace(/px$/, ''));
-    if (!(width > 0 && height > 0)) throw new Error('У SVG должен быть viewBox или размеры в пикселях.');
+    if (!(width > 0 && height > 0)) throw new InterfaceError('svgSize');
     root.setAttribute('viewBox', `0 0 ${width} ${height}`);
   }
   root.setAttribute('preserveAspectRatio', 'xMidYMid meet');
@@ -304,23 +303,23 @@ function checkSvg(source) {
 }
 
 function validate(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Неверный формат файла настроек.');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InterfaceError('invalidSettings');
   const next = {...defaults};
   if (input.title != null) {
-    if (typeof input.title !== 'string' || input.title.length > 100) throw new Error('Текст должен содержать до 100 символов.');
+    if (typeof input.title !== 'string' || input.title.length > 100) throw new InterfaceError('titleLimit');
     next.title = input.title;
   }
   if (input.logo != null) {
-    if (input.logo !== 'custom' && !Object.hasOwn(builtinMarks, input.logo)) throw new Error('Неизвестная эмблема.');
+    if (input.logo !== 'custom' && !Object.hasOwn(builtinMarks, input.logo)) throw new InterfaceError('unknownEmblem');
     next.logo = input.logo;
   }
   for (const key of colorKeys) {
     if (input[key] == null) continue;
-    if (!colorPattern.test(input[key])) throw new Error(`Неверный цвет в поле ${key}.`);
+    if (!colorPattern.test(input[key])) throw new InterfaceError('invalidColor', key);
     next[key] = input[key].toLowerCase();
   }
   if (input.customSvg) next.customSvg = checkSvg(input.customSvg);
-  if (next.logo === 'custom' && !next.customSvg) throw new Error('В настройках отсутствует SVG.');
+  if (next.logo === 'custom' && !next.customSvg) throw new InterfaceError('missingSvg');
   if (typeof input.sound === 'boolean') next.sound = input.sound;
   return next;
 }
@@ -356,7 +355,7 @@ function updateAppearance() {
   if (preparedMark !== uri) {
     preparedMark = uri;
     outlineReady = prepareLetterOutline(uri).then(() => drawLetters(frame));
-    outlineReady.catch((error) => status(error.message));
+    outlineReady.catch(() => uiStatus('status', 'logoLoadFailed'));
   }
   stage.style.setProperty('--mark-image', image);
   stage.style.setProperty('--mark-color', current.markColor);
@@ -391,7 +390,7 @@ function stop() {
   running = false;
   cancelAnimationFrame(activeAnimation);
   if (!audio.paused) audio.pause();
-  element('play').setAttribute('aria-label', 'Воспроизвести');
+  element('play').setAttribute('aria-label', uiText('play'));
   element('play').setAttribute('aria-pressed', 'false');
 }
 
@@ -417,7 +416,7 @@ function play() {
   if (frame === frameCount - 1) seek(0);
   running = true;
   start = performance.now() - frame*1000/fps;
-  element('play').setAttribute('aria-label', 'Пауза');
+  element('play').setAttribute('aria-label', uiText('pause'));
   element('play').setAttribute('aria-pressed', 'true');
   audio.currentTime = frame/fps;
   audio.play().catch(() => {});
@@ -437,7 +436,6 @@ element('position').addEventListener('input', (event) => {
   stop();
   seek(Number(event.currentTarget.value));
 });
-const status = (message) => { element('status').textContent = message; };
 for (const key of ['title', 'logo', ...colorKeys]) {
   element(key).addEventListener('input', (event) => {
     current[key] = event.currentTarget.value;
@@ -452,34 +450,39 @@ element('upload').addEventListener('change', async (event) => {
   const file = event.target.files[0];
   if (!file) return;
   try {
-    if (file.size > 400000) throw new Error('Выберите SVG размером до 400 КБ.');
+    if (file.size > 400000) throw new InterfaceError('uploadLimit');
     setSettings({...current, customSvg: await file.text(), logo:'custom'});
-    status(`Загружен ${file.name}`);
-  } catch (error) { status(error.message); }
+    uiStatus('status', 'uploaded', file.name);
+  } catch (error) { uiErrorStatus('status', error, 'svgReadFailed'); }
   event.target.value = '';
 });
 element('save').addEventListener('click', () => {
   const blob = new Blob([JSON.stringify(current, null, 2)], {type: 'application/json'});
   const url = URL.createObjectURL(blob);
-  const link = Object.assign(document.createElement('a'), {href:url, download:'настройки-заставки.json'});
+  const link = Object.assign(document.createElement('a'), {href:url, download:uiText('settingsFile')});
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  status('Настройки готовы.');
+  uiStatus('status', 'settingsSaved');
 });
 element('open').addEventListener('change', async (event) => {
   const file = event.target.files[0];
   if (!file) return;
-  try { setSettings(JSON.parse(await file.text())); status('Настройки загружены.'); }
-  catch (error) { status(error.message); }
+  try { setSettings(JSON.parse(await file.text())); uiStatus('status', 'settingsLoaded'); }
+  catch (error) { uiErrorStatus('status', error, 'invalidSettings'); }
   event.target.value = '';
 });
 element('reset').addEventListener('click', () => {
   setSettings(defaults);
-  status('Исходные настройки восстановлены.');
+  uiStatus('status', 'settingsReset');
 });
 
 const exportButton = element('exportMp4');
 const download = element('downloadMp4');
+document.addEventListener('interface-language', () => {
+  element('play').setAttribute('aria-label', uiText(running ? 'pause' : 'play'));
+  element('time').value = uiSeconds(frame / fps);
+  if (!download.hidden) download.download = uiText('exportFile');
+});
 let activeExport;
 let downloadUrl;
 exportButton.addEventListener('click', async () => {
@@ -488,34 +491,33 @@ exportButton.addEventListener('click', async () => {
   const controller = new AbortController();
   const progress = element('progress');
   const progressRow = element('exportProgress');
-  const exportStatus = element('exportStatus');
   activeExport = controller;
   exportButton.disabled = true;
   progress.value = 0;
   progressRow.hidden = false;
-  exportStatus.hidden = false;
-  exportStatus.textContent = 'Подготовка экспорта…';
+  uiStatus('exportStatus', 'exportPreparing');
 
   try {
-    if (location.protocol === 'file:') throw new Error('Откройте конструктор на GitHub Pages, чтобы скачать MP4.');
+    if (location.protocol === 'file:') throw new InterfaceError('exportFileProtocol');
     const {exportMp4} = await import('./export-mp4.js');
     const blob = await exportMp4(settings, {
       signal: controller.signal,
       onProgress: value => {
-        if (value === 1) exportStatus.textContent = 'Рендер заставки…';
-        if (value === frameCount) exportStatus.textContent = 'Сборка MP4…';
+        if (value === 1) uiStatus('exportStatus', 'exportRendering');
+        if (value === frameCount) uiStatus('exportStatus', 'exportAssembly');
         progress.value = value;
       },
     });
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
     downloadUrl = URL.createObjectURL(blob);
     download.href = downloadUrl;
-    download.download = 'Заставка РТР.mp4';
+    download.download = uiText('exportFile');
     download.hidden = false;
     download.click();
-    exportStatus.textContent = 'MP4 готов.';
+    uiStatus('exportStatus', 'exportReady');
   } catch (error) {
-    exportStatus.textContent = controller.signal.aborted ? 'Экспорт отменён.' : error.message;
+    if (controller.signal.aborted) uiStatus('exportStatus', 'exportCanceled');
+    else uiErrorStatus('exportStatus', error, 'exportFailed');
   } finally {
     activeExport = undefined;
     exportButton.disabled = false;
@@ -527,11 +529,12 @@ window.addEventListener('pagehide', () => activeExport?.abort());
 
 window.rtrTemplate = {
   ready: fontLoading.then(() => {
-    if (!document.fonts.check('700 29px Russia')) throw new Error('Шрифт Russia не загрузился.');
+    if (!document.fonts.check('700 29px Russia')) throw new InterfaceError('fontFailed');
     return updateAppearance();
   }),
   setSettings,
   renderFrame,
 };
+element('play').setAttribute('aria-label', uiText('play'));
 setSettings(defaults);
 renderFrame(exporting ? 0 : frameCount-1);

@@ -12,7 +12,7 @@ const bitrate = 16_000_000;
 
 async function fetchAsset(path, signal) {
   const response = await fetch(new URL(path, import.meta.url), {signal});
-  if (!response.ok) throw new Error('Не удалось загрузить ресурсы для MP4.');
+  if (!response.ok) throw new InterfaceError('exportAssets');
   return response;
 }
 
@@ -39,7 +39,7 @@ async function prepareRenderer(iframe, settings, signal) {
   await loaded;
   signal.throwIfAborted();
   const renderer = iframe.contentWindow.rtrTemplate;
-  if (!renderer) throw new Error('Сцена для экспорта не загрузилась.');
+  if (!renderer) throw new InterfaceError('exportSceneFailed');
   await renderer.ready;
   await renderer.setSettings(settings);
   return renderer;
@@ -86,14 +86,14 @@ async function addSoundtrack(track, source, signal) {
 
 export async function exportMp4(settings, {signal, onProgress}) {
   if (!globalThis.VideoEncoder || !(await canEncodeVideo('avc', {width, height, frameRate: fps, bitrate}))) {
-    throw new Error('Для экспорта MP4 откройте конструктор в Chrome с поддержкой H.264.');
+    throw new InterfaceError('exportCodec');
   }
   signal.throwIfAborted();
 
   const iframe = document.createElement('iframe');
   iframe.src = new URL('index.html?export', import.meta.url);
   iframe.className = 'export-frame';
-  iframe.title = 'Сцена для экспорта';
+  iframe.title = uiText('exportScene');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.tabIndex = -1;
   const target = new BufferTarget();
@@ -117,7 +117,7 @@ export async function exportMp4(settings, {signal, onProgress}) {
     output.addVideoTrack(video, {frameRate: fps});
     soundtrack = new Input({formats: [MP4], source: new BufferSource(audio)});
     const track = await soundtrack.getPrimaryAudioTrack();
-    if (!track || await track.getCodec() !== 'aac') throw new Error('Звуковая дорожка для MP4 недоступна.');
+    if (!track || await track.getCodec() !== 'aac') throw new InterfaceError('exportAudio');
     const sound = new EncodedAudioPacketSource('aac');
     output.addAudioTrack(sound);
     await output.start();
