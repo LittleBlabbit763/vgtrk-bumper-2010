@@ -500,10 +500,16 @@ exportButton.addEventListener('click', async () => {
   try {
     if (location.protocol === 'file:') throw new InterfaceError('exportFileProtocol');
     const {exportMp4} = await import('./export-mp4.js');
+    let software = false;
     const blob = await exportMp4(settings, {
       signal: controller.signal,
+      onFallback: () => {
+        software = true;
+        progress.value = 0;
+        uiStatus('exportStatus', 'exportSoftware');
+      },
       onProgress: value => {
-        if (value === 1) uiStatus('exportStatus', 'exportRendering');
+        if (value === 1 && !software) uiStatus('exportStatus', 'exportRendering');
         if (value === frameCount) uiStatus('exportStatus', 'exportAssembly');
         progress.value = value;
       },
@@ -517,7 +523,10 @@ exportButton.addEventListener('click', async () => {
     uiStatus('exportStatus', 'exportReady');
   } catch (error) {
     if (controller.signal.aborted) uiStatus('exportStatus', 'exportCanceled');
-    else uiErrorStatus('exportStatus', error, 'exportFailed');
+    else {
+      console.error('MP4 export', error);
+      uiErrorStatus('exportStatus', error, 'exportFailed');
+    }
   } finally {
     activeExport = undefined;
     exportButton.disabled = false;

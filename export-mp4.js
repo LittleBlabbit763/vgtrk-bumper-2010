@@ -1,6 +1,6 @@
 import {
   BufferSource, BufferTarget, CanvasSource, EncodedAudioPacketSource,
-  EncodedPacketSink, Input, MP4, Mp4OutputFormat, Output, canEncodeVideo,
+  EncodedPacketSink, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, Output, canEncodeVideo,
 } from './vendor/mediabunny.min.mjs';
 
 const width = 1920;
@@ -74,7 +74,7 @@ function createFrameCapture(stage, stylesheet, canvas) {
   };
 }
 
-async function addSoundtrack(track, source, signal) {
+async function copyPackets(track, source, signal) {
   const decoderConfig = await track.getDecoderConfig();
   for await (const packet of new EncodedPacketSink(track).packets()) {
     signal.throwIfAborted();
@@ -84,10 +84,76 @@ async function addSoundtrack(track, source, signal) {
   source.close();
 }
 
-export async function exportMp4(settings, {signal, onProgress}) {
-  if (!globalThis.VideoEncoder || !(await canEncodeVideo('avc', {width, height, frameRate: fps, bitrate}))) {
-    throw new InterfaceError('exportCodec');
+async function writeMp4(video, soundtrack, writeVideo, signal) {
+  const target = new BufferTarget();
+  const output = new Output({format: new Mp4OutputFormat({fastStart: 'in-memory'}), target});
+  const sound = new EncodedAudioPacketSource('aac');
+  output.addVideoTrack(video, {frameRate: fps});
+  output.addAudioTrack(sound);
+
+  try {
+    await output.start();
+    await copyPackets(soundtrack, sound, signal);
+    await writeVideo();
+    signal.throwIfAborted();
+    video.close();
+    await output.finalize();
+    signal.throwIfAborted();
+    return new Blob([target.buffer], {type: 'video/mp4'});
+  } catch (error) {
+    if (output.state === 'started' || output.state === 'pending') {
+      await output.cancel().catch(cleanupError => console.warn('MP4 cleanup', cleanupError));
+    }
+    throw error;
   }
+}
+
+async function loadSoftwareEncoder(signal) {
+  if (!globalThis.HME) {
+    const script = document.createElement('script');
+    script.src = new URL('vendor/h264-mp4-encoder.web.js', import.meta.url);
+    try {
+      await new Promise((resolve, reject) => {
+        script.addEventListener('load', resolve, {once: true, signal});
+        script.addEventListener('error', () => reject(new InterfaceError('exportAssets')), {once: true, signal});
+        signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+        document.head.append(script);
+      });
+    } finally {
+      script.remove();
+    }
+  }
+  signal.throwIfAborted();
+  return globalThis.HME.createH264MP4Encoder();
+}
+
+async function encodeInSoftware(canvas, renderFrames, soundtrack, signal) {
+  const encoder = await loadSoftwareEncoder(signal);
+  let encodedVideo;
+  try {
+    signal.throwIfAborted();
+    Object.assign(encoder, {width, height, frameRate: fps, kbps: bitrate / 1000, speed: 5, groupOfPictures: fps});
+    encoder.initialize();
+    const drawing = canvas.getContext('2d');
+    await renderFrames(() => encoder.addFrameRgba(drawing.getImageData(0, 0, width, height).data));
+    encoder.finalize();
+    encodedVideo = encoder.FS.readFile(encoder.outputFilename);
+  } finally {
+    encoder.delete();
+  }
+
+  const input = new Input({formats: [MP4], source: new BufferSource(encodedVideo)});
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || await track.getCodec() !== 'avc') throw new InterfaceError('exportCodec');
+    const video = new EncodedVideoPacketSource('avc');
+    return await writeMp4(video, soundtrack, () => copyPackets(track, video, signal), signal);
+  } finally {
+    input.dispose();
+  }
+}
+
+export async function exportMp4(settings, {signal, onProgress, onFallback}) {
   signal.throwIfAborted();
 
   const iframe = document.createElement('iframe');
@@ -96,51 +162,63 @@ export async function exportMp4(settings, {signal, onProgress}) {
   iframe.title = uiText('exportScene');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.tabIndex = -1;
-  const target = new BufferTarget();
-  const output = new Output({format: new Mp4OutputFormat({fastStart: 'in-memory'}), target});
-  let soundtrack;
+  let audioInput;
 
   try {
-    const assets = await Promise.all([
+    const [renderer, stylesheet, audio] = await Promise.all([
       prepareRenderer(iframe, settings, signal),
       captureStyle(signal),
       fetchAsset('assets/soundtrack.m4a', signal).then(response => response.arrayBuffer()),
     ]);
-    const [renderer, stylesheet, audio] = assets;
     signal.throwIfAborted();
+    audioInput = new Input({formats: [MP4], source: new BufferSource(audio)});
+    const soundtrack = await audioInput.getPrimaryAudioTrack();
+    if (!soundtrack || await soundtrack.getCodec() !== 'aac') throw new InterfaceError('exportAudio');
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const captureFrame = createFrameCapture(iframe.contentDocument.getElementById('stage'), stylesheet, canvas);
-    const video = new CanvasSource(canvas, {codec: 'avc', bitrate, keyFrameInterval: 1});
-    output.addVideoTrack(video, {frameRate: fps});
-    soundtrack = new Input({formats: [MP4], source: new BufferSource(audio)});
-    const track = await soundtrack.getPrimaryAudioTrack();
-    if (!track || await track.getCodec() !== 'aac') throw new InterfaceError('exportAudio');
-    const sound = new EncodedAudioPacketSource('aac');
-    output.addAudioTrack(sound);
-    await output.start();
-    await addSoundtrack(track, sound, signal);
+    const renderFrames = async (writeFrame) => {
+      for (let frame = 0; frame < frameCount; frame++) {
+        signal.throwIfAborted();
+        try {
+          renderer.renderFrame(frame);
+          await captureFrame();
+        } catch (cause) {
+          console.error('MP4 frame capture', frame + 1, cause);
+          throw new InterfaceError('exportFrameFailed', frame + 1);
+        }
+        await writeFrame(frame);
+        onProgress(frame + 1);
+        if (frame % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    };
 
-    for (let frame = 0; frame < frameCount; frame++) {
+    try {
+      if (globalThis.VideoEncoder && await canEncodeVideo('avc', {width, height, frameRate: fps, bitrate})) {
+        const video = new CanvasSource(canvas, {codec: 'avc', bitrate, keyFrameInterval: 1});
+        return await writeMp4(video, soundtrack, () => renderFrames(
+          frame => video.add(frame / fps, 1 / fps, {keyFrame: frame % fps === 0}),
+        ), signal);
+      }
+    } catch (error) {
       signal.throwIfAborted();
-      renderer.renderFrame(frame);
-      await captureFrame();
-      await video.add(frame / fps, 1 / fps, {keyFrame: frame % fps === 0});
-      onProgress(frame + 1);
-      if (frame % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      if (error.interfaceMessage) throw error;
+      console.warn('Browser H.264 encoder failed; switching to software encoding', error);
     }
     signal.throwIfAborted();
-    video.close();
-    await output.finalize();
-    signal.throwIfAborted();
-    return new Blob([target.buffer], {type: 'video/mp4'});
-  } catch (error) {
-    if (output.state === 'started' || output.state === 'pending') await output.cancel();
-    throw error;
+    onFallback?.();
+    try {
+      return await encodeInSoftware(canvas, renderFrames, soundtrack, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.interfaceMessage) throw error;
+      console.error('Software H.264 export', error);
+      throw new InterfaceError('exportCodec');
+    }
   } finally {
-    soundtrack?.dispose();
+    audioInput?.dispose();
     iframe.remove();
   }
 }
