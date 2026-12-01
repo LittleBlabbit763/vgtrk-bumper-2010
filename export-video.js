@@ -9,10 +9,21 @@ const fps = 25;
 const frameCount = 125;
 const duration = frameCount / fps;
 const bitrate = 16_000_000;
+const buildQuery = new URL(import.meta.url).search;
+
+// Older editors import this exporter without loading the translation script.
+class ExportError extends Error {
+  constructor(key, value) {
+    super('Не удалось создать видео.');
+    this.interfaceMessage = {key, value};
+  }
+}
 
 async function fetchAsset(path, signal) {
-  const response = await fetch(new URL(path, import.meta.url), {signal});
-  if (!response.ok) throw new InterfaceError('exportAssets');
+  const url = new URL(path, import.meta.url);
+  url.search = buildQuery;
+  const response = await fetch(url, {signal});
+  if (!response.ok) throw new ExportError('exportAssets');
   return response;
 }
 
@@ -39,7 +50,7 @@ async function prepareRenderer(iframe, settings, signal) {
   await loaded;
   signal.throwIfAborted();
   const renderer = iframe.contentWindow.rtrTemplate;
-  if (!renderer) throw new InterfaceError('exportSceneFailed');
+  if (!renderer) throw new ExportError('exportSceneFailed');
   await renderer.ready;
   await renderer.setSettings(settings);
   return renderer;
@@ -121,7 +132,7 @@ async function loadSoftwareEncoder(signal) {
     try {
       await new Promise((resolve, reject) => {
         script.addEventListener('load', resolve, {once: true, signal});
-        script.addEventListener('error', () => reject(new InterfaceError('exportAssets')), {once: true, signal});
+        script.addEventListener('error', () => reject(new ExportError('exportAssets')), {once: true, signal});
         signal.addEventListener('abort', () => reject(signal.reason), {once: true});
         document.head.append(script);
       });
@@ -151,7 +162,7 @@ async function encodeInSoftware(canvas, renderFrames, soundtrack, signal) {
   const input = new Input({formats: [MP4], source: new BufferSource(encodedVideo)});
   try {
     const track = await input.getPrimaryVideoTrack();
-    if (!track || await track.getCodec() !== 'avc') throw new InterfaceError('exportCodec');
+    if (!track || await track.getCodec() !== 'avc') throw new ExportError('exportCodec');
     const video = new EncodedVideoPacketSource('avc');
     return await writeVideoFile(new Mp4OutputFormat({fastStart: 'in-memory'}), video, soundtrack, 'aac',
       () => copyPackets(track, video, signal), signal);
@@ -173,19 +184,22 @@ async function encodeWebm(canvas, renderFrames, soundtrack, signal, onRetry) {
       signal.throwIfAborted();
       if (error.interfaceMessage) throw error;
       console.warn(`${codec} WebM encoding failed`, error);
-      onRetry();
+      onRetry?.();
     }
   }
-  throw new InterfaceError('exportWebmCodec');
+  throw new ExportError('exportWebmCodec');
 }
 
 export async function exportVideo(settings, {format, signal, onProgress, onFallback, onRetry}) {
   signal.throwIfAborted();
 
   const iframe = document.createElement('iframe');
-  iframe.src = new URL('index.html?export', import.meta.url);
+  const iframeUrl = new URL('index.html', import.meta.url);
+  iframeUrl.search = buildQuery;
+  iframeUrl.searchParams.set('export', '');
+  iframe.src = iframeUrl.href;
   iframe.className = 'export-frame';
-  iframe.title = uiText('exportScene');
+  iframe.title = 'Export scene';
   iframe.setAttribute('aria-hidden', 'true');
   iframe.tabIndex = -1;
   let audioInput;
@@ -200,7 +214,7 @@ export async function exportVideo(settings, {format, signal, onProgress, onFallb
     signal.throwIfAborted();
     audioInput = new Input({formats: [webm ? OGG : MP4], source: new BufferSource(audio)});
     const soundtrack = await audioInput.getPrimaryAudioTrack();
-    if (!soundtrack || await soundtrack.getCodec() !== (webm ? 'opus' : 'aac')) throw new InterfaceError('exportAudio');
+    if (!soundtrack || await soundtrack.getCodec() !== (webm ? 'opus' : 'aac')) throw new ExportError('exportAudio');
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -214,7 +228,7 @@ export async function exportVideo(settings, {format, signal, onProgress, onFallb
           await captureFrame();
         } catch (cause) {
           console.error('Video frame capture', frame + 1, cause);
-          throw new InterfaceError('exportFrameFailed', frame + 1);
+          throw new ExportError('exportFrameFailed', frame + 1);
         }
         await writeFrame(frame);
         onProgress(frame + 1);
@@ -244,7 +258,7 @@ export async function exportVideo(settings, {format, signal, onProgress, onFallb
       signal.throwIfAborted();
       if (error.interfaceMessage) throw error;
       console.error('Software H.264 export', error);
-      throw new InterfaceError('exportCodec');
+      throw new ExportError('exportCodec');
     }
   } finally {
     audioInput?.dispose();

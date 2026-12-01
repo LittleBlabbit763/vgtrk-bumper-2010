@@ -3,6 +3,7 @@
 const element = (id) => document.getElementById(id);
 const fps = 25;
 const frameCount = 125;
+const editorBuildQuery = new URL(document.currentScript.src).search;
 const defaults = Object.freeze({
   title: 'РОССИЯ', logo: 'rtr-cyr', customSvg: '',
   blue: '#0054d8', red: '#ce0820', textColor: '#ffffff', markColor: '#ffffff',
@@ -507,7 +508,7 @@ exportButton.addEventListener('click', async () => {
 
   try {
     if (location.protocol === 'file:') throw new InterfaceError('exportFileProtocol');
-    const {exportVideo} = await import('./export-video.js');
+    const {exportVideo} = await import('./export-video.js' + editorBuildQuery);
     let software = false;
     const blob = await exportVideo(settings, {
       format,
