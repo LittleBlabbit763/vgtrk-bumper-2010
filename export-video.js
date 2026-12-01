@@ -1,6 +1,6 @@
 import {
   BufferSource, BufferTarget, CanvasSource, EncodedAudioPacketSource,
-  EncodedPacketSink, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, Output, canEncodeVideo,
+  EncodedPacketSink, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, OGG, Output, WebMOutputFormat, canEncodeVideo,
 } from './vendor/mediabunny.min.mjs';
 
 const width = 1920;
@@ -74,35 +74,41 @@ function createFrameCapture(stage, stylesheet, canvas) {
   };
 }
 
-async function copyPackets(track, source, signal) {
+async function copyPackets(track, source, signal, trimPrimingFromDuration = false) {
   const decoderConfig = await track.getDecoderConfig();
+  let timestampOffset;
   for await (const packet of new EncodedPacketSink(track).packets()) {
     signal.throwIfAborted();
     if (packet.timestamp >= duration) break;
-    await source.add(packet, {decoderConfig});
+    timestampOffset ??= trimPrimingFromDuration ? Math.max(0, -packet.timestamp) : 0;
+    // WebM writes priming as a track delay but counts it in the segment duration.
+    const remaining = duration - packet.timestamp - timestampOffset;
+    const sample = trimPrimingFromDuration && remaining < packet.duration
+      ? packet.clone({duration: Math.max(0, remaining)}) : packet;
+    await source.add(sample, {decoderConfig});
   }
   source.close();
 }
 
-async function writeMp4(video, soundtrack, writeVideo, signal) {
+async function writeVideoFile(format, video, soundtrack, audioCodec, writeVideo, signal) {
   const target = new BufferTarget();
-  const output = new Output({format: new Mp4OutputFormat({fastStart: 'in-memory'}), target});
-  const sound = new EncodedAudioPacketSource('aac');
+  const output = new Output({format, target});
+  const sound = new EncodedAudioPacketSource(audioCodec);
   output.addVideoTrack(video, {frameRate: fps});
   output.addAudioTrack(sound);
 
   try {
     await output.start();
-    await copyPackets(soundtrack, sound, signal);
+    await copyPackets(soundtrack, sound, signal, audioCodec === 'opus');
     await writeVideo();
     signal.throwIfAborted();
     video.close();
     await output.finalize();
     signal.throwIfAborted();
-    return new Blob([target.buffer], {type: 'video/mp4'});
+    return new Blob([target.buffer], {type: format.mimeType});
   } catch (error) {
     if (output.state === 'started' || output.state === 'pending') {
-      await output.cancel().catch(cleanupError => console.warn('MP4 cleanup', cleanupError));
+      await output.cancel().catch(cleanupError => console.warn('Video export cleanup', cleanupError));
     }
     throw error;
   }
@@ -147,13 +153,33 @@ async function encodeInSoftware(canvas, renderFrames, soundtrack, signal) {
     const track = await input.getPrimaryVideoTrack();
     if (!track || await track.getCodec() !== 'avc') throw new InterfaceError('exportCodec');
     const video = new EncodedVideoPacketSource('avc');
-    return await writeMp4(video, soundtrack, () => copyPackets(track, video, signal), signal);
+    return await writeVideoFile(new Mp4OutputFormat({fastStart: 'in-memory'}), video, soundtrack, 'aac',
+      () => copyPackets(track, video, signal), signal);
   } finally {
     input.dispose();
   }
 }
 
-export async function exportMp4(settings, {signal, onProgress, onFallback}) {
+async function encodeWebm(canvas, renderFrames, soundtrack, signal, onRetry) {
+  const config = {width, height, frameRate: fps, bitrate: 10_000_000};
+  for (const codec of ['vp9', 'vp8']) {
+    signal.throwIfAborted();
+    if (!await canEncodeVideo(codec, config)) continue;
+    try {
+      const video = new CanvasSource(canvas, {codec, bitrate: config.bitrate, keyFrameInterval: 1});
+      return await writeVideoFile(new WebMOutputFormat(), video, soundtrack, 'opus',
+        () => renderFrames(frame => video.add(frame / fps, 1 / fps, {keyFrame: frame % fps === 0})), signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.interfaceMessage) throw error;
+      console.warn(`${codec} WebM encoding failed`, error);
+      onRetry();
+    }
+  }
+  throw new InterfaceError('exportWebmCodec');
+}
+
+export async function exportVideo(settings, {format, signal, onProgress, onFallback, onRetry}) {
   signal.throwIfAborted();
 
   const iframe = document.createElement('iframe');
@@ -163,17 +189,18 @@ export async function exportMp4(settings, {signal, onProgress, onFallback}) {
   iframe.setAttribute('aria-hidden', 'true');
   iframe.tabIndex = -1;
   let audioInput;
+  const webm = format === 'webm';
 
   try {
     const [renderer, stylesheet, audio] = await Promise.all([
       prepareRenderer(iframe, settings, signal),
       captureStyle(signal),
-      fetchAsset('assets/soundtrack.m4a', signal).then(response => response.arrayBuffer()),
+      fetchAsset(webm ? 'assets/soundtrack.opus' : 'assets/soundtrack.m4a', signal).then(response => response.arrayBuffer()),
     ]);
     signal.throwIfAborted();
-    audioInput = new Input({formats: [MP4], source: new BufferSource(audio)});
+    audioInput = new Input({formats: [webm ? OGG : MP4], source: new BufferSource(audio)});
     const soundtrack = await audioInput.getPrimaryAudioTrack();
-    if (!soundtrack || await soundtrack.getCodec() !== 'aac') throw new InterfaceError('exportAudio');
+    if (!soundtrack || await soundtrack.getCodec() !== (webm ? 'opus' : 'aac')) throw new InterfaceError('exportAudio');
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -186,7 +213,7 @@ export async function exportMp4(settings, {signal, onProgress, onFallback}) {
           renderer.renderFrame(frame);
           await captureFrame();
         } catch (cause) {
-          console.error('MP4 frame capture', frame + 1, cause);
+          console.error('Video frame capture', frame + 1, cause);
           throw new InterfaceError('exportFrameFailed', frame + 1);
         }
         await writeFrame(frame);
@@ -195,10 +222,12 @@ export async function exportMp4(settings, {signal, onProgress, onFallback}) {
       }
     };
 
+    if (webm) return await encodeWebm(canvas, renderFrames, soundtrack, signal, onRetry);
+
     try {
       if (globalThis.VideoEncoder && await canEncodeVideo('avc', {width, height, frameRate: fps, bitrate})) {
         const video = new CanvasSource(canvas, {codec: 'avc', bitrate, keyFrameInterval: 1});
-        return await writeMp4(video, soundtrack, () => renderFrames(
+        return await writeVideoFile(new Mp4OutputFormat({fastStart: 'in-memory'}), video, soundtrack, 'aac', () => renderFrames(
           frame => video.add(frame / fps, 1 / fps, {keyFrame: frame % fps === 0}),
         ), signal);
       }

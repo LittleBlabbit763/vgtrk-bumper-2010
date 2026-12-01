@@ -166,3 +166,5 @@ input, progress { accent-color: var(--accent); }
 .projected.planar-artwork .mark{background:var(--artwork-light)}
 html.export,html.export body,html.export main,html.export .workspace,html.export .viewer,html.export .preview-area,html.export .viewport{width:1920px;height:1080px;max-width:none;max-height:none;overflow:hidden;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;display:block}
 html.export header,html.export .intro,html.export form,html.export .viewer-top,html.export .transport{display:none}
+
+.export-spec select { width: auto; min-width: 86px; padding: 3px 6px; font-size: 13px; }

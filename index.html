@@ -152,18 +152,21 @@
       <section class="panel-section export-panel">
         <h2 data-i18n="export">Экспорт видео</h2>
         <dl class="export-spec">
-          <div><dt data-i18n="format">Формат</dt><dd>MP4</dd></div>
+          <div>
+            <dt><label for="exportFormat" data-i18n="format">Формат</label></dt>
+            <dd><select id="exportFormat"><option value="mp4">MP4</option><option value="webm">WebM</option></select></dd>
+          </div>
           <div><dt data-i18n="resolution">Разрешение</dt><dd>1920 × 1080</dd></div>
           <div><dt data-i18n="duration">Длительность</dt><dd data-i18n="fiveSeconds">5 с</dd></div>
           <div><dt data-i18n="frameRate">Частота кадров</dt><dd data-i18n="fps">25 кадр/с</dd></div>
         </dl>
-        <button type="button" id="exportMp4" class="export-button"><span data-i18n="downloadMp4">Скачать MP4</span><span aria-hidden="true">↓</span></button>
+        <button type="button" id="exportVideo" class="export-button"><span><span data-i18n="downloadVideo">Скачать</span> <span id="exportExtension">MP4</span></span><span aria-hidden="true">↓</span></button>
         <div class="export-progress" id="exportProgress" hidden>
-          <progress id="progress" max="125" value="0" aria-label="Готовность MP4" data-i18n-aria="progress"></progress>
+          <progress id="progress" max="125" value="0" aria-label="Ход экспорта видео" data-i18n-aria="progress"></progress>
           <button id="cancelExport" type="button" data-i18n="cancel">Отменить</button>
         </div>
         <p id="exportStatus" role="status" hidden></p>
-        <a id="downloadMp4" class="download-link" data-i18n="downloadAgain" hidden>Скачать ещё раз</a>
+        <a id="downloadVideo" class="download-link" data-i18n="downloadAgain" hidden>Скачать ещё раз</a>
       </section>
     </form>
   </div>

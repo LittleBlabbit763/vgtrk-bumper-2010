@@ -476,60 +476,74 @@ element('reset').addEventListener('click', () => {
   uiStatus('status', 'settingsReset');
 });
 
-const exportButton = element('exportMp4');
-const download = element('downloadMp4');
+const exportButton = element('exportVideo');
+const exportFormat = element('exportFormat');
+const download = element('downloadVideo');
+let downloadedFormat;
+exportFormat.addEventListener('change', () => {
+  element('exportExtension').textContent = exportFormat.selectedOptions[0].textContent;
+  download.hidden = downloadedFormat !== exportFormat.value;
+});
 document.addEventListener('interface-language', () => {
   element('play').setAttribute('aria-label', uiText(running ? 'pause' : 'play'));
   element('time').value = uiSeconds(frame / fps);
-  if (!download.hidden) download.download = uiText('exportFile');
+  if (downloadedFormat) download.download = `${uiText('exportFile')}.${downloadedFormat}`;
 });
 let activeExport;
 let downloadUrl;
 exportButton.addEventListener('click', async () => {
   if (activeExport) return;
   const settings = {...current};
+  const format = exportFormat.value;
+  const formatLabel = exportFormat.selectedOptions[0].textContent;
   const controller = new AbortController();
   const progress = element('progress');
   const progressRow = element('exportProgress');
   activeExport = controller;
-  exportButton.disabled = true;
+  exportButton.disabled = exportFormat.disabled = true;
   progress.value = 0;
   progressRow.hidden = false;
   uiStatus('exportStatus', 'exportPreparing');
 
   try {
     if (location.protocol === 'file:') throw new InterfaceError('exportFileProtocol');
-    const {exportMp4} = await import('./export-mp4.js');
+    const {exportVideo} = await import('./export-video.js');
     let software = false;
-    const blob = await exportMp4(settings, {
+    const blob = await exportVideo(settings, {
+      format,
       signal: controller.signal,
       onFallback: () => {
         software = true;
         progress.value = 0;
         uiStatus('exportStatus', 'exportSoftware');
       },
+      onRetry: () => {
+        progress.value = 0;
+        uiStatus('exportStatus', 'exportRendering');
+      },
       onProgress: value => {
         if (value === 1 && !software) uiStatus('exportStatus', 'exportRendering');
-        if (value === frameCount) uiStatus('exportStatus', 'exportAssembly');
+        if (value === frameCount) uiStatus('exportStatus', 'exportAssembly', formatLabel);
         progress.value = value;
       },
     });
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
     downloadUrl = URL.createObjectURL(blob);
     download.href = downloadUrl;
-    download.download = uiText('exportFile');
+    downloadedFormat = format;
+    download.download = `${uiText('exportFile')}.${downloadedFormat}`;
     download.hidden = false;
     download.click();
-    uiStatus('exportStatus', 'exportReady');
+    uiStatus('exportStatus', 'exportReady', formatLabel);
   } catch (error) {
     if (controller.signal.aborted) uiStatus('exportStatus', 'exportCanceled');
     else {
-      console.error('MP4 export', error);
+      console.error('Video export', error);
       uiErrorStatus('exportStatus', error, 'exportFailed');
     }
   } finally {
     activeExport = undefined;
-    exportButton.disabled = false;
+    exportButton.disabled = exportFormat.disabled = false;
     progressRow.hidden = true;
   }
 });
