@@ -1,6 +1,6 @@
 # Заставка «РОССИЯ 1» (2010)
 
-Откройте [конструктор на GitHub Pages](https://ваш-логин.github.io/vgtrk-bumper-2997/)
+Откройте [конструктор на GitHub Pages](https://littleblabbit763.github.io/vgtrk-bumper-2997/)
 или локальную копию `index.html` — сайт полностью статический, сборка не нужна.
 
 ## Что можно менять
