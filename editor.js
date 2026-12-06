@@ -211,24 +211,6 @@
     rafId = requestAnimationFrame(tick);
   }
 
-  // Единый аудиоконтекст экспорта: создаётся один раз и живёт дальше,
-  // чтобы предпросмотр со звуком не ломался после первого экспорта.
-  // monitor — слышимый путь (предпросмотр); на время экспорта он приглушается,
-  // а в запись звук идёт напрямую через dst в реальном времени.
-  let exportAudio = null;
-  function ensureExportAudio() {
-    if (exportAudio) return exportAudio;
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const src = ctx.createMediaElementSource(audio);
-    const monitor = ctx.createGain();
-    const dst = ctx.createMediaStreamDestination();
-    src.connect(monitor);
-    monitor.connect(ctx.destination);
-    src.connect(dst);
-    exportAudio = { ctx, dst, monitor };
-    return exportAudio;
-  }
-
   function stop() {
     playing = false;
     cancelAnimationFrame(rafId);
@@ -364,200 +346,276 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
-  // ── Экспорт видео (двухпроходный, детерминированный) ────────────────────────
-  // Проход 1: все 138 кадров рендерятся заранее и складываются в JPEG-блобы —
-  // скорость машины больше не влияет на результат записи.
-  // Проход 2: MediaRecorder пишет захватную канву (captureStream(0) +
-  // requestFrame) — на каждом слоте f × (1/29.97 c) фиксируется готовый кадр
-  // f (декодируется с опережением). Длительность, порядок кадров и звук
-  // точные всегда. Предпросмотр во время экспорта не воспроизводится:
-  // видимая канва не трогается до конца записи; слышимый путь звука
-  // приглушён, а в запись звук идёт синхронно в реальном времени.
-  const exportCanvas = document.createElement('canvas');
-  let exportRafId = 0;
+  // ── Экспорт видео (схема оригинала zhegal/vgtrk-bumper) ─────────────────────
+  // Кадры рендерятся в скрытый staging-буфер и кодируются с ЯВНЫМИ метками
+  // времени через mediabunny (CanvasSource → VideoEncoder → MP4 fastStart).
+  // Звук не кодируется вовсе: заранее закодированные AAC-пакеты из
+  // assets/soundtrack.m4a копируются в выходной файл как есть (для WebM —
+  // Opus из soundtrack.opus). Поэтому не нужны ни реальное время, ни
+  // аудиоустройство, ни «часы» записи: длительность задаётся математикой
+  // (кадр × 1/29.97 с), звук есть всегда. Если H.264 в браузере недоступен,
+  // тот же рендер кодируется программным WASM-энкодером (h264-mp4-encoder),
+  // а его MP4 пересобирается с тем же звуком; крайний случай — VP9/VP8 в WebM.
+  const stagingCanvas = document.createElement('canvas');
+  const BITRATE = 14_000_000;
+  const WEBM_BITRATE = 10_000_000;
+  const CANCEL = { cancelled: true }; // маркер отмены, бросается вместо ошибки
 
-  function pickMime() {
-    const variants = [
-      'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
-      'video/mp4',
-      'video/webm;codecs=vp9,opus',
-      'video/webm;codecs=vp8,opus',
-      'video/webm',
-    ];
-    for (const v of variants) {
-      if (window.MediaRecorder && MediaRecorder.isTypeSupported(v)) return v;
+  // Модуль exporter.js мог ещё грузиться — дождаться его (не дольше 8 с).
+  function whenMediabunny() {
+    if (window.Mediabunny) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const t0 = performance.now();
+      const timer = setInterval(() => {
+        if (window.Mediabunny) { clearInterval(timer); resolve(); }
+        else if (performance.now() - t0 > 8000) { clearInterval(timer); reject(new Error('модуль экспорта не загрузился')); }
+      }, 50);
+    });
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('не загрузился ' + src));
+      document.head.append(s);
+    });
+  }
+
+  // Готовый звуковой поток: пакеты AAC (m4a) либо Opus (opus) копируются
+  // в выходной файл без перекодирования — звук не зависит ни от аудиосистемы
+  // машины, ни от доступности кодировщиков.
+  async function fetchSoundtrack(kind) {
+    const MBX = window.Mediabunny;
+    const resp = await fetch(kind === 'opus' ? 'assets/soundtrack.opus' : 'assets/soundtrack.m4a');
+    if (!resp.ok) return null;
+    const bytes = await resp.arrayBuffer();
+    const input = new MBX.Input({ formats: [kind === 'opus' ? MBX.OGG : MBX.MP4], source: new MBX.BufferSource(bytes) });
+    try {
+      const track = await input.getPrimaryAudioTrack();
+      if (!track) return null;
+      const codec = await track.getCodec();
+      if (codec !== (kind === 'opus' ? 'opus' : 'aac')) return null;
+      return { input, track };
+    } catch (e) {
+      input.dispose();
+      throw e;
     }
-    return '';
+  }
+
+  // Копирует пакеты готового потока в выходную дорожку. retimed — пере-метить
+  // пакеты по индексу кадра (софтверный энкодер пишет свой тайминг).
+  async function copyPackets(track, source, isCancelled, retimed, durSec) {
+    const decoderConfig = await track.getDecoderConfig();
+    let i = 0;
+    for await (const packet of new window.Mediabunny.EncodedPacketSink(track).packets()) {
+      if (isCancelled()) throw CANCEL;
+      if (packet.timestamp >= durSec) break;
+      const sample = retimed ? packet.clone({ timestamp: i / bumper.FPS, duration: 1 / bumper.FPS }) : packet;
+      await source.add(sample, { decoderConfig });
+      i++;
+    }
+    source.close();
+  }
+
+  // Собирает контейнер: видеоисточник + звуковые пакеты; при отмене/ошибке
+  // аккуратно гасит Output.
+  async function writeVideoFile(format, video, soundtrack, audioCodec, writeVideo, isCancelled) {
+    const MBX = window.Mediabunny;
+    const target = new MBX.BufferTarget();
+    const output = new MBX.Output({ format, target });
+    const sound = new MBX.EncodedAudioPacketSource(audioCodec);
+    output.addVideoTrack(video, { frameRate: bumper.FPS });
+    if (soundtrack) output.addAudioTrack(sound);
+    try {
+      await output.start();
+      if (soundtrack) {
+        await copyPackets(soundtrack.track, sound, isCancelled, false, bumper.FRAMES / bumper.FPS);
+      }
+      await writeVideo();
+      video.close();
+      await output.finalize();
+      return new Blob([target.buffer], { type: format.mimeType });
+    } catch (e) {
+      if (output.state === 'started' || output.state === 'pending') {
+        await output.cancel().catch((cleanupError) => console.warn('Экспорт: очистка', cleanupError));
+      }
+      throw e;
+    }
+  }
+
+  // Общий цикл рендера: кадр → записать → прогресс → пауза для интерфейса.
+  async function renderFrames(writeFrame, onProgress, isCancelled) {
+    const frames = bumper.FRAMES;
+    for (let f = 0; f < frames; f++) {
+      if (isCancelled()) throw CANCEL;
+      bumper.renderFrame(f);
+      await writeFrame(f);
+      onProgress(f + 1);
+      if (f % 4 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  // Программный кодек (WASM): работает даже без VideoEncoder в браузере.
+  // HME пишет MP4 с целым frameRate=30, поэтому пакеты видео пере-метятся
+  // на точную сетку 29.97 при пересборке с настоящим звуком.
+  async function encodeInSoftware(soundtrack, onProgress, isCancelled) {
+    const MBX = window.Mediabunny;
+    if (!globalThis.HME) await loadScript('vendor/h264-mp4-encoder.web.js');
+    const W = bumper.W * bumper.SS;
+    const H = bumper.H * bumper.SS;
+    const encoder = await globalThis.HME.createH264MP4Encoder();
+    let encoded;
+    try {
+      if (isCancelled()) throw CANCEL;
+      Object.assign(encoder, { width: W, height: H, frameRate: 30, kbps: 14_000, speed: 5, groupOfPictures: 30 });
+      encoder.initialize();
+      const ctx = stagingCanvas.getContext('2d');
+      await renderFrames(() => encoder.addFrameRgba(ctx.getImageData(0, 0, W, H).data), onProgress, isCancelled);
+      encoder.finalize();
+      encoded = encoder.FS.readFile(encoder.outputFilename);
+    } finally {
+      encoder.delete();
+    }
+    const input = new MBX.Input({ formats: [MBX.MP4], source: new MBX.BufferSource(encoded) });
+    try {
+      const track = await input.getPrimaryVideoTrack();
+      if (!track || (await track.getCodec()) !== 'avc') throw new Error('программный энкодер выдал не avc');
+      const video = new MBX.EncodedVideoPacketSource('avc');
+      return await writeVideoFile(
+        new MBX.Mp4OutputFormat({ fastStart: 'in-memory' }), video, soundtrack, 'aac',
+        () => copyPackets(track, video, isCancelled, true, bumper.FRAMES / bumper.FPS), isCancelled,
+      );
+    } finally {
+      input.dispose();
+    }
+  }
+
+  // WebM: VP9/VP8 + Opus (крайний запасной вариант).
+  async function encodeWebm(onProgress, isCancelled) {
+    const MBX = window.Mediabunny;
+    const config = { width: bumper.W * bumper.SS, height: bumper.H * bumper.SS, frameRate: bumper.FPS, bitrate: WEBM_BITRATE };
+    let lastErr = null;
+    for (const codec of ['vp9', 'vp8']) {
+      if (isCancelled()) throw CANCEL;
+      if (!(await MBX.canEncodeVideo(codec, config))) continue;
+      let soundtrack = null;
+      try { soundtrack = await fetchSoundtrack('opus'); } catch (e) { soundtrack = null; }
+      try {
+        const video = new MBX.CanvasSource(stagingCanvas, { codec, bitrate: WEBM_BITRATE, keyFrameInterval: 1 });
+        const blob = await writeVideoFile(new MBX.WebMOutputFormat(), video, soundtrack, 'opus',
+          () => renderFrames((f) => video.add(f / bumper.FPS, 1 / bumper.FPS, { keyFrame: f % 30 === 0 }), onProgress, isCancelled), isCancelled);
+        return { blob, ext: 'webm', hasSound: !!soundtrack };
+      } catch (e) {
+        try { if (soundtrack) soundtrack.input.dispose(); } catch (e2) { /* пусто */ }
+        if (e === CANCEL) throw e;
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('VP9/VP8 недоступны');
+  }
+
+  // Выбор пути: H.264 браузера → программный H.264 → VP9/VP8 в WebM.
+  async function exportVideo(onProgress, isCancelled) {
+    const MBX = window.Mediabunny;
+    const W = bumper.W * bumper.SS;
+    const H = bumper.H * bumper.SS;
+    let soundtrack = null;
+    try { soundtrack = await fetchSoundtrack('m4a'); } catch (e) { soundtrack = null; }
+    try {
+      if (window.VideoEncoder) {
+        try {
+          if (await MBX.canEncodeVideo('avc', { width: W, height: H, frameRate: bumper.FPS, bitrate: BITRATE })) {
+            const video = new MBX.CanvasSource(stagingCanvas, { codec: 'avc', bitrate: BITRATE, keyFrameInterval: 1 });
+            const blob = await writeVideoFile(
+              new MBX.Mp4OutputFormat({ fastStart: 'in-memory' }), video, soundtrack, 'aac',
+              () => renderFrames((f) => video.add(f / bumper.FPS, 1 / bumper.FPS, { keyFrame: true }), onProgress, isCancelled), isCancelled,
+            );
+            return { blob, ext: 'mp4', hasSound: !!soundtrack };
+          }
+        } catch (e) {
+          if (e === CANCEL) throw e;
+          console.warn('Кодек H.264 браузера не удался, переключаюсь на программный:', e);
+        }
+      }
+      if (isCancelled()) throw CANCEL;
+      try {
+        const blob = await encodeInSoftware(soundtrack, onProgress, isCancelled);
+        return { blob, ext: 'mp4', hasSound: !!soundtrack };
+      } catch (e) {
+        if (e === CANCEL) throw e;
+        console.warn('Программный H.264 не удался, переключаюсь на WebM:', e);
+      }
+      return await encodeWebm(onProgress, isCancelled);
+    } finally {
+      try { if (soundtrack) soundtrack.input.dispose(); } catch (e) { /* пусто */ }
+    }
   }
 
   exportBtn.addEventListener('click', async () => {
     if (exporter) return;
-    const mime = pickMime();
-    if (!mime) { exportStatus.hidden = false; exportStatus.textContent = t('stNoRecorder'); return; }
     stop(); // останавливаем обычное воспроизведение, если шло
 
-    exportCanvas.width = bumper.W * bumper.SS;
-    exportCanvas.height = bumper.H * bumper.SS;
-    const exportCtx = exportCanvas.getContext('2d');
+    stagingCanvas.width = bumper.W * bumper.SS;
+    stagingCanvas.height = bumper.H * bumper.SS;
     const frames = bumper.FRAMES;
-    let rec = null;
     let cancelled = false;
     exporter = { rec: null };
 
-    // Кнопка отмены работает и во время рендера кадров, и во время записи.
-    cancelExportBtn.onclick = () => {
-      cancelled = true;
-      if (rec) { try { rec.stop(); } catch (e) { /* пусто */ } }
-    };
+    // Кнопка отмены работает на любом этапе экспорта.
+    cancelExportBtn.onclick = () => { cancelled = true; };
 
-    // ── Проход 1: рендер всех кадров ──────────────────────────────────────────
-    const renderBuf = document.createElement('canvas');
-    renderBuf.width = exportCanvas.width;
-    renderBuf.height = exportCanvas.height;
-    bumper.setCanvas(renderBuf.getContext('2d'));
-    const frameBlobs = new Array(frames).fill(null);
-    exportStatus.hidden = false;
-    exportStatus.textContent = t('stRendering');
-    exportProgress.hidden = false;
-    progressBar.max = frames * 2;
-    progressBar.value = 0;
-    const toBlob = (idx) => new Promise((res) => renderBuf.toBlob((b) => { frameBlobs[idx] = b; res(); }, 'image/jpeg', 0.95));
-    for (let f = 0; f < frames && !cancelled; f++) {
-      bumper.renderFrame(f);
-      await toBlob(f);
-      progressBar.value = f + 1;
-      if ((f & 7) === 7) await new Promise((r) => requestAnimationFrame(r)); // отдать тик интерфейсу
-    }
-    const stopExport = () => {
-      cancelAnimationFrame(exportRafId);
+    const cleanupAll = () => {
       bumper.setCanvas(bumperCtx());
       exportProgress.hidden = true;
       exporter = null;
       renderCurrent();
     };
-    if (cancelled) {
-      stopExport();
-      exportStatus.hidden = false;
-      exportStatus.textContent = t('stExportCancelled');
-      return;
-    }
-
-    // ── Проход 2: запись ──────────────────────────────────────────────────────
-    let stream = exportCanvas.captureStream(0);
-    let vtrack = stream.getVideoTracks()[0];
-    const canRequest = !!(vtrack && typeof vtrack.requestFrame === 'function');
-    if (!canRequest) {
-      // Запасной путь (нет requestFrame): автосъёмка с частотой эталона.
-      stream.getTracks().forEach((tr) => tr.stop());
-      stream = exportCanvas.captureStream(bumper.FPS);
-      vtrack = stream.getVideoTracks()[0];
-    }
-
-    // Звук записи: с нуля, в реальном времени; слышимый путь приглушён.
-    try {
-      const ea = ensureExportAudio();
-      await ea.ctx.resume();
-      ea.monitor.gain.value = 0;
-      const at = ea.dst.stream.getAudioTracks()[0];
-      if (at) stream.addTrack(at);
-    } catch (e) { /* пишем без звука, если аудиоконтекст недоступен */ }
-
-    let recOk = true;
-    try {
-      rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
-    } catch (e) {
-      recOk = false;
-    }
-    if (!recOk) {
-      stopExport();
-      exportStatus.hidden = false;
-      exportStatus.textContent = t('stExportFail');
-      return;
-    }
-    const chunks = [];
-    rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
-    const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
-
-    const cleanup = () => {
-      cancelAnimationFrame(exportRafId);
-      try { stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* пусто */ }
-      try { if (exportAudio) exportAudio.monitor.gain.value = 1; } catch (e) { /* пусто */ }
-      for (const bm of bitmaps) { if (bm && bm.close) bm.close(); }
-      bumper.setCanvas(bumperCtx());
-      exportProgress.hidden = true;
-      exporter = null;
-      renderCurrent();
-    };
-
-    rec.onstop = () => {
-      cleanup();
-      if (cancelled) { exportStatus.hidden = false; exportStatus.textContent = t('stExportCancelled'); return; }
-      const blob = new Blob(chunks, { type: mime.split(';')[0] });
+    const finishWith = (blob, ext, hasSound) => {
+      cleanupAll();
       if (downloadLink.href) URL.revokeObjectURL(downloadLink.href);
       downloadLink.href = URL.createObjectURL(blob);
       downloadLink.download = 'заставка-россия1-2997.' + ext;
       downloadLink.hidden = false;
       exportStatus.hidden = false;
-      exportStatus.textContent = t('stExportDone');
+      exportStatus.textContent = hasSound ? t('stExportDone') : t('stExportDoneNoSound');
       const size = blob.size > 1024 * 1024
         ? (blob.size / 1024 / 1024).toFixed(1) + ' MB'
         : Math.round(blob.size / 1024) + ' KB';
       downloadLink.textContent = `${t('downloadAgain')} (${ext.toUpperCase()}, ${size})`;
     };
-
-    // Обработчик отмены уже назначен на весь экспорт (см. выше).
-    exporter = { rec };
-
-    // Декодирование кадров с опережением: к слоту кадра f битмап уже готов.
-    const bitmaps = new Array(frames).fill(null);
-    let captured = -1;
-    let nextToDecode = 0;
-    const DECODE_LEAD = 6;
-    const pump = () => {
-      while (nextToDecode < frames && nextToDecode < captured + 1 + DECODE_LEAD && !bitmaps[nextToDecode]) {
-        const i = nextToDecode++;
-        createImageBitmap(frameBlobs[i]).then((bm) => { bitmaps[i] = bm; }).catch(() => { /* кадр пропускается */ });
-      }
+    const showCancelled = () => {
+      cleanupAll();
+      exportStatus.hidden = false;
+      exportStatus.textContent = t('stExportCancelled');
     };
 
-    exportStatus.hidden = true;
-    progressBar.value = frames;
+    // Скрытый staging-буфер: в него идёт рендер, видимая канва не трогается.
+    const stagingCtx = stagingCanvas.getContext('2d');
+    bumper.setCanvas(stagingCtx);
+    bumper.renderFrame(0);
 
-    // Кадр 0 декодируем до старта записи, чтобы первый слот был точным.
-    try { bitmaps[0] = await createImageBitmap(frameBlobs[0]); nextToDecode = 1; } catch (e) { /* пусто */ }
-    pump();
+    exportStatus.hidden = false;
+    exportStatus.textContent = t('stRendering');
+    exportProgress.hidden = false;
+    progressBar.max = frames;
+    progressBar.value = 0;
 
-    audio.currentTime = 0;
-    try { await audio.play(); } catch (e) { /* видео будет без звука */ }
-    rec.start(200);
-
-    const frameDur = 1000 / bumper.FPS;
-    const t0 = performance.now(); // начало таймлайна слотов
-    const tick = () => {
-      if (!exporter || cancelled) return;
-      const slot = Math.min(frames - 1, Math.floor((performance.now() - t0) / frameDur));
-      if (captured < slot) {
-        // Фиксируем кадр слота (или предыдущий, если декод ещё не готов —
-        // таймлайн при этом не растягивается).
-        const bm = bitmaps[captured + 1];
-        if (bm) {
-          exportCtx.drawImage(bm, 0, 0);
-          if (bm.close) bm.close();
-          bitmaps[captured + 1] = null;
-        }
-        if (canRequest) vtrack.requestFrame();
-        captured++;
-        progressBar.value = frames + captured + 1;
-        pump();
+    try {
+      await whenMediabunny();
+      const res = await exportVideo((n) => { progressBar.value = n; }, () => cancelled);
+      finishWith(res.blob, res.ext, res.hasSound);
+    } catch (e) {
+      if (e === CANCEL || cancelled) {
+        showCancelled();
+      } else {
+        console.error('Экспорт не удался:', e);
+        cleanupAll();
+        exportStatus.hidden = false;
+        exportStatus.textContent = t('stExportFail');
       }
-      if (captured >= frames - 1) {
-        // Дать рекордеру дописать последний кадр, затем остановить запись.
-        setTimeout(() => { try { rec.stop(); } catch (e) { /* пусто */ } }, 150);
-        return;
-      }
-      exportRafId = requestAnimationFrame(tick);
-    };
-    exportRafId = requestAnimationFrame(tick);
+    }
   });
 
   // Тестовый доступ: точная установка кадра (используется автотестами).
