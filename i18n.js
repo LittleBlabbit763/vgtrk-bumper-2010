@@ -1,215 +1,159 @@
+// Локализация интерфейса: RU (по умолчанию) и EN. Переключатель — в шапке.
 'use strict';
 
-const interfaceStrings = {
+const I18N_STRINGS = {
   ru: {
-    pageTitle: 'Заставка РТР — редактор',
-    brand: 'ВГТРК',
+    brand: 'ВГТРК · реклама',
     onDevice: 'Обработка на устройстве',
-    language: 'Язык интерфейса',
-    heading: 'Заставка РТР',
+    heading: 'Заставка «РОССИЯ 1»',
     preview: 'Предпросмотр',
     stage: 'Кадр заставки',
     play: 'Воспроизвести',
     pause: 'Пауза',
     replay: 'С начала',
-    frame: 'Кадр',
-    seconds: value => `${value} с`,
+    position: 'Кадр',
     sound: 'Звук',
-    previewSound: 'Звук в предпросмотре',
-    content: 'Содержание',
+    soundTitle: 'Звук в предпросмотре',
+    contentHeading: 'Содержание',
     reset: 'Сбросить',
-    titleLabel: 'Текст синей плашки',
-    emblem: 'Векторная эмблема',
-    customSvg: 'Свой SVG',
+    plaqueText: 'Текст синей плашки',
+    emblemLabel: 'Векторная эмблема',
+    emblemCustom: 'Свой SVG…',
+    emblemCustomDone: 'Свой SVG ✓',
     uploadSvg: 'Загрузить свой SVG',
-    colors: 'Цвета',
-    blue: 'Плашка',
-    red: 'Куб',
-    textColor: 'Текст',
-    markColor: 'Эмблема',
-    backgroundColor: 'Фон',
-    lightColor: 'Засветка',
-    save: 'Скачать настройки',
-    open: 'Открыть настройки',
-    export: 'Экспорт видео',
-    format: 'Формат',
+    uploadSvgLabel: 'Загрузить свой SVG',
+    whiteEmblem: 'Белая заливка эмблемы (силуэт)',
+    colorsHeading: 'Цвета',
+    plaqueColor: 'Плашка',
+    blockColor: 'Блок эмблемы',
+    formatLabel: 'Формат видео',
+    format43: '4:3 — оригинальный',
+    format169: '16:9 — адаптивный',
+    reklamaHeading: 'Надпись «Реклама»',
+    showCaption: 'Показывать надпись внизу',
+    textLabel: 'Текст',
+    settingsHeading: 'Настройки',
+    saveSettings: 'Скачать настройки',
+    openSettings: 'Открыть настройки',
+    openSettingsLabel: 'Открыть настройки',
+    exportHeading: 'Экспорт видео',
     resolution: 'Разрешение',
     duration: 'Длительность',
+    frames: 'кадров',
     frameRate: 'Частота кадров',
-    fiveSeconds: '5 с',
-    fps: '25 кадр/с',
-    downloadVideo: 'Скачать',
-    progress: 'Ход экспорта видео',
+    soundExport: 'из эталона',
+    downloadVideo: 'Скачать видео',
     cancel: 'Отменить',
+    exportProgress: 'Ход экспорта видео',
     downloadAgain: 'Скачать ещё раз',
-    uploadLimit: 'Выберите SVG размером до 400 КБ.',
-    invalidSvg: 'Файл должен содержать корректный SVG.',
-    svgSize: 'У SVG должен быть viewBox или размеры в пикселях.',
-    logoLoadFailed: 'Не удалось загрузить эмблему.',
-    svgReadFailed: 'Не удалось прочитать SVG.',
-    invalidSettings: 'Неверный формат файла настроек.',
-    titleLimit: 'Текст должен содержать до 100 символов.',
-    unknownEmblem: 'Неизвестная эмблема.',
-    invalidColor: key => `Неверный цвет в поле «${uiText(key)}».`,
-    missingSvg: 'В настройках отсутствует SVG.',
-    uploaded: name => `Загружен ${name}`,
-    settingsFile: 'настройки-заставки.json',
-    settingsSaved: 'Настройки готовы.',
-    settingsLoaded: 'Настройки загружены.',
-    settingsReset: 'Исходные настройки восстановлены.',
-    exportPreparing: 'Подготовка экспорта…',
-    exportFileProtocol: 'Откройте конструктор на GitHub Pages, чтобы скачать видео.',
-    exportRendering: 'Рендер заставки…',
-    exportSoftware: 'Рендер заставки программным кодировщиком…',
-    exportAssembly: format => `Сборка ${format}…`,
-    exportFile: 'Заставка РТР',
-    exportReady: format => `Файл ${format} готов.`,
-    exportCanceled: 'Экспорт отменён.',
-    exportFailed: 'Не удалось создать видео. Попробуйте ещё раз.',
-    exportAssets: 'Не удалось загрузить ресурсы для экспорта.',
-    exportSceneFailed: 'Сцена для экспорта не загрузилась.',
-    exportCodec: 'Не удалось закодировать видео H.264.',
-    exportWebmCodec: 'Не удалось закодировать WebM. Выберите MP4 или откройте конструктор в другом браузере.',
-    exportFrameFailed: frame => `Не удалось отрисовать кадр ${frame} для экспорта.`,
-    exportAudio: 'Звуковая дорожка для экспорта недоступна.',
-    fontFailed: 'Шрифт Russia не загрузился.',
+    // Статусы
+    stReset: 'Настройки сброшены.',
+    stSvgLoaded: 'SVG загружен.',
+    stNotSvg: 'Это не SVG-файл.',
+    stSaved: 'Настройки сохранены в файл.',
+    stLoaded: 'Настройки загружены.',
+    stBadJson: 'Не удалось разобрать JSON настроек.',
+    stExportDone: 'Готово: 138 кадров, 29.97 кадр/с.',
+    stExportCancelled: 'Экспорт отменён.',
+    stNoRecorder: 'Браузер не поддерживает запись видео (MediaRecorder).',
+    stExportFail: 'Не удалось записать видео в этом браузере.',
   },
   en: {
-    pageTitle: 'RTR bumper editor',
-    brand: 'VGTRK',
+    brand: 'VGTRK · ad break',
     onDevice: 'On-device processing',
-    language: 'Interface language',
-    heading: 'RTR bumper',
+    heading: 'Russia 1 ident',
     preview: 'Preview',
-    stage: 'Bumper frame',
+    stage: 'Ident frame',
     play: 'Play',
     pause: 'Pause',
-    replay: 'Restart',
-    frame: 'Frame',
-    seconds: value => `${value} s`,
+    replay: 'From the start',
+    position: 'Frame',
     sound: 'Sound',
-    previewSound: 'Preview sound',
-    content: 'Content',
+    soundTitle: 'Preview sound',
+    contentHeading: 'Content',
     reset: 'Reset',
-    titleLabel: 'Blue panel text',
-    emblem: 'Vector emblem',
-    customSvg: 'Custom SVG',
-    uploadSvg: 'Upload custom SVG',
-    colors: 'Colors',
-    blue: 'Panel',
-    red: 'Cube',
-    textColor: 'Text',
-    markColor: 'Emblem',
-    backgroundColor: 'Background',
-    lightColor: 'Glow',
-    save: 'Download settings',
-    open: 'Open settings',
-    export: 'Video export',
-    format: 'Format',
+    plaqueText: 'Blue plaque text',
+    emblemLabel: 'Vector emblem',
+    emblemCustom: 'Custom SVG…',
+    emblemCustomDone: 'Custom SVG ✓',
+    uploadSvg: 'Upload your SVG',
+    uploadSvgLabel: 'Upload your SVG',
+    whiteEmblem: 'White emblem fill (silhouette)',
+    colorsHeading: 'Colors',
+    plaqueColor: 'Plaque',
+    blockColor: 'Emblem block',
+    formatLabel: 'Video format',
+    format43: '4:3 — original',
+    format169: '16:9 — adaptive',
+    reklamaHeading: '“Реклама” caption',
+    showCaption: 'Show the caption at the bottom',
+    textLabel: 'Text',
+    settingsHeading: 'Settings',
+    saveSettings: 'Save settings',
+    openSettings: 'Open settings',
+    openSettingsLabel: 'Open settings',
+    exportHeading: 'Video export',
     resolution: 'Resolution',
     duration: 'Duration',
+    frames: 'frames',
     frameRate: 'Frame rate',
-    fiveSeconds: '5 s',
-    fps: '25 fps',
-    downloadVideo: 'Download',
-    progress: 'Video export progress',
+    soundExport: 'from the reference',
+    downloadVideo: 'Download video',
     cancel: 'Cancel',
+    exportProgress: 'Video export progress',
     downloadAgain: 'Download again',
-    uploadLimit: 'Choose an SVG file up to 400 KB.',
-    invalidSvg: 'The file must contain a valid SVG.',
-    svgSize: 'The SVG needs a viewBox or pixel dimensions.',
-    logoLoadFailed: 'Could not load the emblem.',
-    svgReadFailed: 'Could not read the SVG file.',
-    invalidSettings: 'The settings file has an invalid format.',
-    titleLimit: 'The text must be 100 characters or fewer.',
-    unknownEmblem: 'Unknown emblem.',
-    invalidColor: key => `The “${uiText(key)}” color is invalid.`,
-    missingSvg: 'The settings file is missing its SVG.',
-    uploaded: name => `Loaded ${name}`,
-    settingsFile: 'bumper-settings.json',
-    settingsSaved: 'Settings are ready.',
-    settingsLoaded: 'Settings loaded.',
-    settingsReset: 'Default settings restored.',
-    exportPreparing: 'Preparing export…',
-    exportFileProtocol: 'Open the constructor on GitHub Pages to download the video.',
-    exportRendering: 'Rendering the bumper…',
-    exportSoftware: 'Rendering with the software encoder…',
-    exportAssembly: format => `Building the ${format} file…`,
-    exportFile: 'RTR bumper',
-    exportReady: format => `${format} is ready.`,
-    exportCanceled: 'Export canceled.',
-    exportFailed: 'Could not create the video. Please try again.',
-    exportAssets: 'Could not load the export assets.',
-    exportSceneFailed: 'Could not load the export scene.',
-    exportCodec: 'Could not encode the video in H.264.',
-    exportWebmCodec: 'Could not encode WebM. Choose MP4 or open the constructor in another browser.',
-    exportFrameFailed: frame => `Could not render frame ${frame} for export.`,
-    exportAudio: 'The export soundtrack is unavailable.',
-    fontFailed: 'Could not load the Russia font.',
+    stReset: 'Settings reset.',
+    stSvgLoaded: 'SVG loaded.',
+    stNotSvg: 'This is not an SVG file.',
+    stSaved: 'Settings saved to a file.',
+    stLoaded: 'Settings loaded.',
+    stBadJson: 'Could not parse the settings JSON.',
+    stExportDone: 'Done: 138 frames, 29.97 fps.',
+    stExportCancelled: 'Export cancelled.',
+    stNoRecorder: 'This browser does not support video recording (MediaRecorder).',
+    stExportFail: 'Could not record video in this browser.',
   },
 };
 
-const languageStorageKey = 'vgtrk-bumper-language';
-const secondsFormat = {
-  ru: new Intl.NumberFormat('ru', {minimumFractionDigits: 2, maximumFractionDigits: 2}),
-  en: new Intl.NumberFormat('en', {minimumFractionDigits: 2, maximumFractionDigits: 2}),
-};
-const interfaceStatuses = new Map();
-let interfaceLanguage = 'ru';
+// Текущий язык интерфейса.
+const i18n = { lang: 'ru' };
 
-function uiText(key, value) {
-  const entry = interfaceStrings[interfaceLanguage][key];
-  return typeof entry === 'function' ? entry(value) : entry;
-}
-
-function uiSeconds(value) {
-  return uiText('seconds', secondsFormat[interfaceLanguage].format(value));
-}
-
-class InterfaceError extends Error {
-  constructor(key, value) {
-    super(uiText(key, value));
-    this.interfaceMessage = {key, value};
+function i18nApply(lang) {
+  if (!I18N_STRINGS[lang]) lang = 'ru';
+  i18n.lang = lang;
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const value = I18N_STRINGS[lang][el.dataset.i18n];
+    if (value != null) el.textContent = value;
+  });
+  document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+    const value = I18N_STRINGS[lang][el.dataset.i18nAria];
+    if (value != null) el.setAttribute('aria-label', value);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const value = I18N_STRINGS[lang][el.dataset.i18nTitle];
+    if (value != null) el.setAttribute('title', value);
+  });
+  // Опция «Свой SVG» в выпадающем списке эмблем.
+  const customOpt = document.querySelector('option[value="custom"]');
+  if (customOpt) {
+    if (!customOpt.disabled) customOpt.textContent = I18N_STRINGS[lang].emblemCustomDone;
+    else customOpt.textContent = I18N_STRINGS[lang].emblemCustom;
   }
-}
-
-function uiStatus(id, key, value) {
-  interfaceStatuses.set(id, {key, value});
-  const output = document.getElementById(id);
-  output.textContent = uiText(key, value);
-  output.hidden = false;
-}
-
-function uiErrorStatus(id, error, fallback) {
-  // The export iframe has its own global objects, so match the message key.
-  const message = error?.interfaceMessage;
-  if (message && Object.hasOwn(interfaceStrings[interfaceLanguage], message.key)) {
-    uiStatus(id, message.key, message.value);
-  } else {
-    uiStatus(id, fallback);
-  }
-}
-
-function setInterfaceLanguage(language) {
-  interfaceLanguage = Object.hasOwn(interfaceStrings, language) ? language : 'ru';
-  document.documentElement.lang = interfaceLanguage;
-  document.title = uiText('pageTitle');
-  for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = uiText(node.dataset.i18n);
-  for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', uiText(node.dataset.i18nAria));
-  for (const node of document.querySelectorAll('[data-i18n-title]')) node.title = uiText(node.dataset.i18nTitle);
-  for (const button of document.querySelectorAll('[data-language]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.language === interfaceLanguage));
-  }
-  for (const [id, {key, value}] of interfaceStatuses) uiStatus(id, key, value);
-  document.dispatchEvent(new Event('interface-language'));
-}
-
-for (const button of document.querySelectorAll('[data-language]')) {
-  button.addEventListener('click', () => {
-    setInterfaceLanguage(button.dataset.language);
-    try { localStorage.setItem(languageStorageKey, interfaceLanguage); } catch {}
+  // Кнопки переключателя.
+  document.querySelectorAll('.language-switch [data-language]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.language === lang));
   });
 }
-let savedLanguage;
-try { savedLanguage = localStorage.getItem(languageStorageKey); } catch {}
-setInterfaceLanguage(savedLanguage);
+
+// Перевод по ключу (для динамических строк статусов).
+function i18nT(key) {
+  return I18N_STRINGS[i18n.lang][key] ?? I18N_STRINGS.ru[key] ?? key;
+}
+
+window.i18n = {
+  strings: I18N_STRINGS,
+  apply: i18nApply,
+  t: i18nT,
+  get lang() { return i18n.lang; },
+};
