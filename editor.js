@@ -176,6 +176,7 @@
   }
 
   function renderCurrent() {
+    if (exporter) return; // во время экспорта превью не трогаем
     bumper.renderFrame(frame);
     timeOut.textContent = (frame / bumper.FPS).toLocaleString(numFmt(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       + (window.i18n.lang === 'en' ? ' s' : ' с');
@@ -212,15 +213,19 @@
 
   // Единый аудиоконтекст экспорта: создаётся один раз и живёт дальше,
   // чтобы предпросмотр со звуком не ломался после первого экспорта.
+  // monitor — слышимый путь (предпросмотр); на время экспорта он приглушается,
+  // а в запись звук идёт напрямую через dst в реальном времени.
   let exportAudio = null;
   function ensureExportAudio() {
     if (exportAudio) return exportAudio;
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const src = ctx.createMediaElementSource(audio);
+    const monitor = ctx.createGain();
     const dst = ctx.createMediaStreamDestination();
+    src.connect(monitor);
+    monitor.connect(ctx.destination);
     src.connect(dst);
-    src.connect(ctx.destination);
-    exportAudio = { ctx, dst };
+    exportAudio = { ctx, dst, monitor };
     return exportAudio;
   }
 
@@ -274,6 +279,7 @@
     saveState();
   });
   formatSelect.addEventListener('change', () => {
+    if (exporter) return; // во время экспорта формат менять нельзя
     stop();
     bumper.setFormat(formatSelect.value === '16:9' ? '16:9' : '4:3');
     bumper.computeLayout(bumperCtx(), titleInput.value);
@@ -283,6 +289,7 @@
   });
 
   resetBtn.addEventListener('click', async () => {
+    if (exporter) return; // во время экспорта настройки не сбрасываем
     try { localStorage.removeItem(STORE_KEY); } catch (e) { /* пусто */ }
     titleInput.value = 'РОССИЯ';
     reklamaInput.value = 'РЕКЛАМА';
@@ -357,7 +364,18 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
-  // ── Экспорт видео (MediaRecorder: MP4, при отсутствии — WebM) ───────────────
+  // ── Экспорт видео (двухпроходный, детерминированный) ────────────────────────
+  // Проход 1: все 138 кадров рендерятся заранее и складываются в JPEG-блобы —
+  // скорость машины больше не влияет на результат записи.
+  // Проход 2: MediaRecorder пишет захватную канву (captureStream(0) +
+  // requestFrame) — на каждом слоте f × (1/29.97 c) фиксируется готовый кадр
+  // f (декодируется с опережением). Длительность, порядок кадров и звук
+  // точные всегда. Предпросмотр во время экспорта не воспроизводится:
+  // видимая канва не трогается до конца записи; слышимый путь звука
+  // приглушён, а в запись звук идёт синхронно в реальном времени.
+  const exportCanvas = document.createElement('canvas');
+  let exportRafId = 0;
+
   function pickMime() {
     const variants = [
       'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
@@ -376,17 +394,82 @@
     if (exporter) return;
     const mime = pickMime();
     if (!mime) { exportStatus.hidden = false; exportStatus.textContent = t('stNoRecorder'); return; }
-    const stream = canvas.captureStream(bumper.FPS);
+    stop(); // останавливаем обычное воспроизведение, если шло
+
+    exportCanvas.width = bumper.W * bumper.SS;
+    exportCanvas.height = bumper.H * bumper.SS;
+    const exportCtx = exportCanvas.getContext('2d');
+    const frames = bumper.FRAMES;
+    let rec = null;
+    let cancelled = false;
+    exporter = { rec: null };
+
+    // Кнопка отмены работает и во время рендера кадров, и во время записи.
+    cancelExportBtn.onclick = () => {
+      cancelled = true;
+      if (rec) { try { rec.stop(); } catch (e) { /* пусто */ } }
+    };
+
+    // ── Проход 1: рендер всех кадров ──────────────────────────────────────────
+    const renderBuf = document.createElement('canvas');
+    renderBuf.width = exportCanvas.width;
+    renderBuf.height = exportCanvas.height;
+    bumper.setCanvas(renderBuf.getContext('2d'));
+    const frameBlobs = new Array(frames).fill(null);
+    exportStatus.hidden = false;
+    exportStatus.textContent = t('stRendering');
+    exportProgress.hidden = false;
+    progressBar.max = frames * 2;
+    progressBar.value = 0;
+    const toBlob = (idx) => new Promise((res) => renderBuf.toBlob((b) => { frameBlobs[idx] = b; res(); }, 'image/jpeg', 0.95));
+    for (let f = 0; f < frames && !cancelled; f++) {
+      bumper.renderFrame(f);
+      await toBlob(f);
+      progressBar.value = f + 1;
+      if ((f & 7) === 7) await new Promise((r) => requestAnimationFrame(r)); // отдать тик интерфейсу
+    }
+    const stopExport = () => {
+      cancelAnimationFrame(exportRafId);
+      bumper.setCanvas(bumperCtx());
+      exportProgress.hidden = true;
+      exporter = null;
+      renderCurrent();
+    };
+    if (cancelled) {
+      stopExport();
+      exportStatus.hidden = false;
+      exportStatus.textContent = t('stExportCancelled');
+      return;
+    }
+
+    // ── Проход 2: запись ──────────────────────────────────────────────────────
+    let stream = exportCanvas.captureStream(0);
+    let vtrack = stream.getVideoTracks()[0];
+    const canRequest = !!(vtrack && typeof vtrack.requestFrame === 'function');
+    if (!canRequest) {
+      // Запасной путь (нет requestFrame): автосъёмка с частотой эталона.
+      stream.getTracks().forEach((tr) => tr.stop());
+      stream = exportCanvas.captureStream(bumper.FPS);
+      vtrack = stream.getVideoTracks()[0];
+    }
+
+    // Звук записи: с нуля, в реальном времени; слышимый путь приглушён.
     try {
       const ea = ensureExportAudio();
       await ea.ctx.resume();
-      const track = ea.dst.stream.getAudioTracks()[0];
-      if (track) stream.addTrack(track);
-    } catch (e) { /* экспорт без звука, если аудиоконтекст недоступен */ }
-    let rec;
+      ea.monitor.gain.value = 0;
+      const at = ea.dst.stream.getAudioTracks()[0];
+      if (at) stream.addTrack(at);
+    } catch (e) { /* пишем без звука, если аудиоконтекст недоступен */ }
+
+    let recOk = true;
     try {
       rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
     } catch (e) {
+      recOk = false;
+    }
+    if (!recOk) {
+      stopExport();
       exportStatus.hidden = false;
       exportStatus.textContent = t('stExportFail');
       return;
@@ -394,14 +477,20 @@
     const chunks = [];
     rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
     const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
-    let cancelled = false;
-    exporter = { rec };
 
-    rec.onstop = () => {
-      stop();
-      stream.getTracks().forEach((tr) => tr.stop());
+    const cleanup = () => {
+      cancelAnimationFrame(exportRafId);
+      try { stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* пусто */ }
+      try { if (exportAudio) exportAudio.monitor.gain.value = 1; } catch (e) { /* пусто */ }
+      for (const bm of bitmaps) { if (bm && bm.close) bm.close(); }
+      bumper.setCanvas(bumperCtx());
       exportProgress.hidden = true;
       exporter = null;
+      renderCurrent();
+    };
+
+    rec.onstop = () => {
+      cleanup();
       if (cancelled) { exportStatus.hidden = false; exportStatus.textContent = t('stExportCancelled'); return; }
       const blob = new Blob(chunks, { type: mime.split(';')[0] });
       if (downloadLink.href) URL.revokeObjectURL(downloadLink.href);
@@ -416,26 +505,59 @@
       downloadLink.textContent = `${t('downloadAgain')} (${ext.toUpperCase()}, ${size})`;
     };
 
-    cancelled = false;
-    cancelExportBtn.onclick = () => { cancelled = true; try { rec.stop(); } catch (e) { /* пусто */ } };
+    // Обработчик отмены уже назначен на весь экспорт (см. выше).
+    exporter = { rec };
 
-    // Прогресс привязан к позиции воспроизведения; по концу — остановка записи.
-    const progressTimer = setInterval(() => {
-      progressBar.value = frame + 1;
-      if (!playing) { try { rec.stop(); } catch (e) { /* пусто */ } }
-    }, 100);
-
-    const oldStop = rec.stop.bind(rec);
-    rec.stop = () => { clearInterval(progressTimer); oldStop(); };
+    // Декодирование кадров с опережением: к слоту кадра f битмап уже готов.
+    const bitmaps = new Array(frames).fill(null);
+    let captured = -1;
+    let nextToDecode = 0;
+    const DECODE_LEAD = 6;
+    const pump = () => {
+      while (nextToDecode < frames && nextToDecode < captured + 1 + DECODE_LEAD && !bitmaps[nextToDecode]) {
+        const i = nextToDecode++;
+        createImageBitmap(frameBlobs[i]).then((bm) => { bitmaps[i] = bm; }).catch(() => { /* кадр пропускается */ });
+      }
+    };
 
     exportStatus.hidden = true;
-    exportProgress.hidden = false;
-    progressBar.value = 0;
-    stop();
-    frame = 0;
-    renderCurrent();
+    progressBar.value = frames;
+
+    // Кадр 0 декодируем до старта записи, чтобы первый слот был точным.
+    try { bitmaps[0] = await createImageBitmap(frameBlobs[0]); nextToDecode = 1; } catch (e) { /* пусто */ }
+    pump();
+
+    audio.currentTime = 0;
+    try { await audio.play(); } catch (e) { /* видео будет без звука */ }
     rec.start(200);
-    play(true);
+
+    const frameDur = 1000 / bumper.FPS;
+    const t0 = performance.now(); // начало таймлайна слотов
+    const tick = () => {
+      if (!exporter || cancelled) return;
+      const slot = Math.min(frames - 1, Math.floor((performance.now() - t0) / frameDur));
+      if (captured < slot) {
+        // Фиксируем кадр слота (или предыдущий, если декод ещё не готов —
+        // таймлайн при этом не растягивается).
+        const bm = bitmaps[captured + 1];
+        if (bm) {
+          exportCtx.drawImage(bm, 0, 0);
+          if (bm.close) bm.close();
+          bitmaps[captured + 1] = null;
+        }
+        if (canRequest) vtrack.requestFrame();
+        captured++;
+        progressBar.value = frames + captured + 1;
+        pump();
+      }
+      if (captured >= frames - 1) {
+        // Дать рекордеру дописать последний кадр, затем остановить запись.
+        setTimeout(() => { try { rec.stop(); } catch (e) { /* пусто */ } }, 150);
+        return;
+      }
+      exportRafId = requestAnimationFrame(tick);
+    };
+    exportRafId = requestAnimationFrame(tick);
   });
 
   // Тестовый доступ: точная установка кадра (используется автотестами).

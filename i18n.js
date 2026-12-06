@@ -45,6 +45,7 @@ const I18N_STRINGS = {
     downloadVideo: 'Скачать видео',
     cancel: 'Отменить',
     exportProgress: 'Ход экспорта видео',
+    stRendering: 'Рендер кадров…',
     downloadAgain: 'Скачать ещё раз',
     // Статусы
     stReset: 'Настройки сброшены.',
@@ -101,6 +102,7 @@ const I18N_STRINGS = {
     downloadVideo: 'Download video',
     cancel: 'Cancel',
     exportProgress: 'Video export progress',
+    stRendering: 'Rendering frames…',
     downloadAgain: 'Download again',
     stReset: 'Settings reset.',
     stSvgLoaded: 'SVG loaded.',

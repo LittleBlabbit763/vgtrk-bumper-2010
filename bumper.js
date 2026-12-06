@@ -686,7 +686,7 @@ function renderFrame(f) {
 // ── Публичный API для editor.js ──────────────────────────────────────────────
 window.bumper = {
   FPS, FRAMES, H, SS, BASE_W, CAP_MAIN, CAP_REKLAMA, RED_W, RED_H, GAP,
-  fontPxOf, initEngine, setEmblem, computeLayout, renderFrame,
+  fontPxOf, initEngine, setCanvas, setEmblem, computeLayout, renderFrame,
   initReklamaTracking, setFormat, getFormat, setPlaqueColors,
   state,
   layout,
