@@ -360,6 +360,7 @@
   const BITRATE = 14_000_000;
   const WEBM_BITRATE = 10_000_000;
   const CANCEL = { cancelled: true }; // маркер отмены, бросается вместо ошибки
+  const EXPORT_VERSION = 'v3'; // виден в статусе и в имени файла — чтобы точно знать, что новая сборка
 
   // Модуль exporter.js мог ещё грузиться — дождаться его (не дольше 8 с).
   function whenMediabunny() {
@@ -385,12 +386,16 @@
 
   // Готовый звуковой поток: пакеты AAC (m4a) либо Opus (opus) копируются
   // в выходной файл без перекодирования — звук не зависит ни от аудиосистемы
-  // машины, ни от доступности кодировщиков.
+  // машины, ни от доступности кодировщиков. Сам файл вшит в soundtrack-data.js
+  // в base64: ни fetch, ни аудиоустройство не нужны — экспорт со звуком
+  // работает даже при открытии страницы как локального файла (file://).
   async function fetchSoundtrack(kind) {
     const MBX = window.Mediabunny;
-    const resp = await fetch(kind === 'opus' ? 'assets/soundtrack.opus' : 'assets/soundtrack.m4a');
-    if (!resp.ok) return null;
-    const bytes = await resp.arrayBuffer();
+    const data = window.SOUNDTRACK_DATA && window.SOUNDTRACK_DATA[kind === 'opus' ? 'opus' : 'm4a'];
+    if (!data) return null;
+    const bin = atob(data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const input = new MBX.Input({ formats: [kind === 'opus' ? MBX.OGG : MBX.MP4], source: new MBX.BufferSource(bytes) });
     try {
       const track = await input.getPrimaryAudioTrack();
@@ -576,10 +581,10 @@
       cleanupAll();
       if (downloadLink.href) URL.revokeObjectURL(downloadLink.href);
       downloadLink.href = URL.createObjectURL(blob);
-      downloadLink.download = 'заставка-россия1-2997.' + ext;
+      downloadLink.download = 'заставка-россия1-2997-' + EXPORT_VERSION + '.' + ext;
       downloadLink.hidden = false;
       exportStatus.hidden = false;
-      exportStatus.textContent = hasSound ? t('stExportDone') : t('stExportDoneNoSound');
+      exportStatus.textContent = (hasSound ? t('stExportDone') : t('stExportDoneNoSound')) + ' · ' + EXPORT_VERSION;
       const size = blob.size > 1024 * 1024
         ? (blob.size / 1024 / 1024).toFixed(1) + ' MB'
         : Math.round(blob.size / 1024) + ' KB';
@@ -597,7 +602,7 @@
     bumper.renderFrame(0);
 
     exportStatus.hidden = false;
-    exportStatus.textContent = t('stRendering');
+    exportStatus.textContent = t('stRendering') + ' · ' + EXPORT_VERSION;
     exportProgress.hidden = false;
     progressBar.max = frames;
     progressBar.value = 0;
